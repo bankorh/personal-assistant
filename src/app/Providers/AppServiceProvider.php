@@ -19,6 +19,12 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        if ($this->app->runningInConsole()) {
+            $this->commands([
+                \App\Console\Commands\MediaScanCommand::class,
+                \App\Console\Commands\MediaWatchCommand::class,
+                \App\Console\Commands\MediaThumbnailsCommand::class,
+            ]);
+        }
     }
 }
