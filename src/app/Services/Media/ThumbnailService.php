@@ -58,6 +58,23 @@ class ThumbnailService
 
     private function createImageThumbnail(string $source, string $destination): bool
     {
+        if ($this->createImageThumbnailWithGd($source, $destination)) {
+            return true;
+        }
+
+        if ($this->createImageThumbnailWithImagick($source, $destination)) {
+            return true;
+        }
+
+        if ($this->createImageThumbnailWithCli($source, $destination)) {
+            return true;
+        }
+
+        return false;
+    }
+
+    private function createImageThumbnailWithGd(string $source, string $destination): bool
+    {
         $imageInfo = @getimagesize($source);
 
         if ($imageInfo === false) {
@@ -99,7 +116,6 @@ class ThumbnailService
 
         $thumbnail = imagecreatetruecolor($newWidth, $newHeight);
 
-        // Preserve transparency
         if (in_array($mime, ['image/png', 'image/gif', 'image/webp'], true)) {
             imagealphablending($thumbnail, false);
             imagesavealpha($thumbnail, true);
@@ -115,7 +131,104 @@ class ThumbnailService
         imagedestroy($thumbnail);
         imagedestroy($image);
 
-        return $result;
+        return (bool) $result;
+    }
+
+    private function createImageThumbnailWithImagick(string $source, string $destination): bool
+    {
+        if (! class_exists(\Imagick::class)) {
+            return false;
+        }
+
+        try {
+            $imagick = new \Imagick($source);
+
+            if (method_exists($imagick, 'autoOrient')) {
+                $imagick->autoOrient();
+            }
+
+            $targetWidth = $this->config['thumbnail']['width'] ?? 512;
+            $targetHeight = $this->config['thumbnail']['height'] ?? 512;
+            $quality = $this->config['thumbnail']['quality'] ?? 82;
+
+            if (method_exists($imagick, 'setImageFormat')) {
+                $imagick->setImageFormat('jpeg');
+            }
+
+            $imagick->setImageCompressionQuality($quality);
+            $imagick->thumbnailImage($targetWidth, $targetHeight, true, true);
+            $imagick->writeImage($destination);
+
+            $imagick->clear();
+            $imagick->destroy();
+
+            return true;
+        } catch (\Throwable $exception) {
+            Log::debug('Imagick thumbnail generation failed', [
+                'file' => $source,
+                'message' => $exception->getMessage(),
+            ]);
+        }
+
+        return false;
+    }
+
+    private function createImageThumbnailWithCli(string $source, string $destination): bool
+    {
+        $binary = $this->config['thumbnail']['cli_binary'] ?? null;
+
+        if (! $binary) {
+            return false;
+        }
+
+        $binaries = is_array($binary) ? $binary : [$binary, 'convert'];
+
+        $selected = null;
+        foreach ($binaries as $candidate) {
+            if ($this->binaryExists($candidate)) {
+                $selected = $candidate;
+                break;
+            }
+        }
+
+        if (! $selected) {
+            return false;
+        }
+
+        $targetWidth = $this->config['thumbnail']['width'] ?? 512;
+        $targetHeight = $this->config['thumbnail']['height'] ?? 512;
+        $quality = $this->config['thumbnail']['quality'] ?? 82;
+
+        $arguments = [$selected];
+        if ($selected === 'magick') {
+            $arguments[] = 'convert';
+        }
+
+        array_push(
+            $arguments,
+            $source,
+            '-auto-orient',
+            '-thumbnail', sprintf('%dx%d>', $targetWidth, $targetHeight),
+            '-quality', (string) $quality,
+            $destination
+        );
+
+        $process = new Process($arguments);
+        $process->setTimeout(20);
+
+        try {
+            $process->mustRun();
+
+            return true;
+        } catch (ProcessFailedException|\Throwable $exception) {
+            Log::debug('CLI thumbnail generation failed', [
+                'file' => $source,
+                'binary' => $selected,
+                'message' => $exception->getMessage(),
+            ]);
+        }
+
+        return false;
     }
 
     private function createVideoThumbnail(string $source, string $destination): bool
